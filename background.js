@@ -1,0 +1,275 @@
+// Click the toolbar button -> read the current page -> open a print-ready tab.
+chrome.action.onClicked.addListener(async (tab) => {
+  try {
+    const [res] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: collectPage,
+    });
+    const key = 'job-' + Date.now();
+    await chrome.storage.session.set({ [key]: res.result });
+    chrome.tabs.create({ url: chrome.runtime.getURL('print.html?job=' + key), index: tab.index + 1 });
+  } catch (e) {
+    chrome.tabs.create({
+      url: chrome.runtime.getURL('print.html?error=' + encodeURIComponent(String(e && e.message || e))),
+      index: tab.index + 1,
+    });
+  }
+});
+
+// Runs inside the product page. Must be fully self-contained.
+async function collectPage() {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const host = location.hostname;
+  const isAmazon = /(^|\.)amazon\./.test(host);
+  const isWayfair = /(^|\.)(wayfair|jossandmain|allmodern|birchlane|perigold)\./.test(host);
+
+  // 1) Scroll through the page so lazy-loaded photos/details appear, then go back.
+  const startY = scrollY;
+  for (let y = 0, i = 0; y < document.documentElement.scrollHeight && i < 40; y += innerHeight * 0.9, i++) {
+    scrollTo(0, y);
+    await sleep(100);
+  }
+  scrollTo(0, startY);
+  await sleep(400);
+
+  // ---------- helpers ----------
+  const abs = (u) => {
+    if (!u || typeof u !== 'string') return null;
+    u = u.trim().replace(/\\\//g, '/');
+    if (/^(data|blob):/i.test(u)) return null;
+    try { u = new URL(u, location.href).href; } catch { return null; }
+    return /^https?:/i.test(u) ? u : null;
+  };
+  const bestSrcset = (ss) => {
+    if (!ss) return null;
+    let best = null, bestN = -1;
+    ss.split(/,\s+(?=\S)/).forEach((part) => {
+      const [u, d] = part.trim().split(/\s+/);
+      const n = d ? parseFloat(d) * (d.endsWith('x') ? 1000 : 1) : 1;
+      if (n > bestN) { bestN = n; best = u; }
+    });
+    return best;
+  };
+  // Upgrade known thumbnail URLs to full size.
+  const upgrade = (u) => {
+    if (!u) return u;
+    // Amazon: .../images/I/71abc._AC_SX300_.jpg -> .../images/I/71abc.jpg (original size)
+    if (/media-amazon\.com\/images\/I\//.test(u) || /images-amazon\.com\/images\/I\//.test(u)) {
+      return u.replace(/\._[^/]*?_\.(jpe?g|png|webp|gif)/i, '.$1');
+    }
+    // Wayfair family: .../resize-h400-w400%5Ecompr-r85/... -> big
+    if (/wfcdn\.com/.test(u)) {
+      return u.replace(/resize-h\d+-w\d+/i, 'resize-h1600-w1600').replace(/\/timg\//, '/im/');
+    }
+    return u;
+  };
+  const imgsFrom = (root) => {
+    const out = [];
+    const push = (u) => { u = abs(u); if (u) out.push(upgrade(u)); };
+    root.querySelectorAll('img').forEach((img) => {
+      push(bestSrcset(img.getAttribute('srcset') || img.getAttribute('data-srcset')));
+      push(img.currentSrc || img.src);
+      ['data-src', 'data-lazy', 'data-lazy-src', 'data-original', 'data-zoom-image', 'data-old-hires',
+       'data-large', 'data-full', 'data-hires', 'data-image', 'data-zoom-src'].forEach((a) => push(img.getAttribute(a)));
+      const dyn = img.getAttribute('data-a-dynamic-image'); // Amazon
+      if (dyn) { try { Object.keys(JSON.parse(dyn)).forEach(push); } catch {} }
+    });
+    root.querySelectorAll('source[srcset], source[data-srcset]').forEach((s) =>
+      push(bestSrcset(s.getAttribute('srcset') || s.getAttribute('data-srcset'))));
+    root.querySelectorAll('a[href]').forEach((a) => {
+      if (/\.(jpe?g|png|webp|avif)(\?|$)/i.test(a.getAttribute('href'))) push(a.href);
+    });
+    root.querySelectorAll('[style*="background"]').forEach((el) => {
+      const m = (el.getAttribute('style') || '').match(/url\(["']?([^"')]+)["']?\)/);
+      if (m) push(m[1]);
+    });
+    return out;
+  };
+  const txt = (el) => (el ? (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim() : '');
+
+  // ---------- JSON-LD (structured product data) ----------
+  const ld = [];
+  document.querySelectorAll('script[type="application/ld+json"]').forEach((s) => {
+    try { const j = JSON.parse(s.textContent); (Array.isArray(j) ? j : [j]).forEach((x) => ld.push(x)); } catch {}
+  });
+  const flatLd = [];
+  const walk = (o) => {
+    if (!o || typeof o !== 'object') return;
+    if (Array.isArray(o)) return o.forEach(walk);
+    flatLd.push(o);
+    if (o['@graph']) walk(o['@graph']);
+  };
+  ld.forEach(walk);
+  const product = flatLd.find((o) => /Product/i.test([].concat(o['@type'] || []).join(' ')));
+  const ldImages = [];
+  if (product && product.image) {
+    [].concat(product.image).forEach((i) => {
+      const u = abs(typeof i === 'string' ? i : i && (i.contentUrl || i.url));
+      if (u) ldImages.push(upgrade(u));
+    });
+  }
+
+  // ---------- photos ----------
+  let gallery = [];
+  let others = [];
+
+  if (isAmazon) {
+    // Amazon keeps the full gallery in an inline script ("colorImages" -> hiRes/large).
+    document.querySelectorAll('script:not([src])').forEach((s) => {
+      const t = s.textContent;
+      if (!t || t.indexOf('colorImages') === -1) return;
+      const m = t.match(/['"]colorImages['"]\s*:\s*\{\s*['"]initial['"]\s*:\s*(\[[\s\S]*?\])\s*\}/);
+      if (!m) return;
+      const re = /"(?:hiRes|large|mainUrl)"\s*:\s*"(https?:[^"]+)"/g;
+      let r;
+      while ((r = re.exec(m[1]))) gallery.push(upgrade(abs(r[1])));
+    });
+    ['#imageBlock', '#altImages', '#main-image-container', '#imgTagWrapperId', '#ebooksImageBlock']
+      .forEach((sel) => { const el = document.querySelector(sel); if (el) gallery.push(...imgsFrom(el)); });
+    gallery = gallery.filter((u) => u && /\/images\/I\//.test(u)); // drop play-button icons etc.
+    others = imgsFrom(document);
+  } else {
+    // Find the main photo near the top, then the container that holds its thumbnails.
+    let main = null, mainArea = 0;
+    document.querySelectorAll('img').forEach((img) => {
+      const r = img.getBoundingClientRect();
+      const top = r.top + scrollY;
+      const area = r.width * r.height;
+      if (top < innerHeight * 1.5 && area > mainArea && r.width > 150) { main = img; mainArea = area; }
+    });
+    if (main) {
+      let el = main.parentElement, chosen = null;
+      while (el && el !== document.body) {
+        const h = el.getBoundingClientRect().height;
+        if (h > innerHeight * 2.2) break;
+        if (el.querySelectorAll('img, [style*="background"]').length >= 3) chosen = el;
+        el = el.parentElement;
+      }
+      gallery = imgsFrom(chosen || main.parentElement);
+    }
+    gallery.push(...ldImages);
+    others = imgsFrom(document);
+  }
+
+  // Wayfair: the full photo list lives in page data as "TrayImage" image IDs.
+  // The first cluster is this product; later clusters are ads/other products.
+  const wfDims = [];
+  if (isWayfair) {
+    const big = [...document.querySelectorAll('script:not([src])')].map((s) => s.textContent).join('\n');
+    const re = /imageId\\*"\s*:\s*(\d+)[^{}]{0,300}?TrayImage/g;
+    let m, last = -1;
+    const ids = [];
+    while ((m = re.exec(big))) {
+      if (last >= 0 && m.index - last > 4000) break;
+      last = m.index;
+      ids.push(m[1]);
+    }
+    const wfUrl = (id) => `https://assets.wfcdn.com/im/00000000/resize-h1600-w1600%5Ecompr-r85/${id.slice(0, 4)}/${id}/photo.jpg`;
+    // Measurement diagram first — that's the most useful page to print.
+    const dimImgs = [...document.querySelectorAll('img')].filter((i) => /dimension/i.test(i.alt || ''))
+      .map((i) => upgrade(abs(i.currentSrc || i.src)));
+    const wfGallery = [...dimImgs, ...ids.map(wfUrl)];
+    if (ids.length >= 2) gallery = wfGallery; else gallery = [...dimImgs, ...gallery];
+
+    const dRe = /\\*"key\\*"\s*:\s*\\*"([^"\\]+)\\*"\s*,\s*\\*"value\\*"\s*:\s*\\*"((?:[^"\\]|\\\\[^"])*?)\\*"\s*,\s*\\*"__typename\\*"\s*:\s*\\*"ListingVariantStructuredDimension/g;
+    while ((m = dRe.exec(big)) && wfDims.length < 60) wfDims.push([m[1], m[2].replace(/\\+/g, '')]);
+  }
+  ['og:image', 'twitter:image'].forEach((p) => {
+    const m = document.querySelector(`meta[property="${p}"], meta[name="${p}"]`);
+    if (m) others.push(upgrade(abs(m.content)));
+  });
+
+  // ---------- details ----------
+  const title = txt(document.querySelector('#productTitle')) || txt(document.querySelector('h1')) ||
+    (product && product.name) || document.title;
+
+  let price = '';
+  const amzPrice = document.querySelector('#corePrice_feature_div .a-offscreen, #corePriceDisplay_desktop_feature_div .a-offscreen, .a-price .a-offscreen');
+  if (amzPrice) price = txt(amzPrice) || amzPrice.textContent.trim();
+  if (!price && product && product.offers) {
+    const o = [].concat(product.offers)[0] || {};
+    const p = o.price || o.lowPrice;
+    if (p) price = (o.priceCurrency === 'USD' || !o.priceCurrency ? '$' : o.priceCurrency + ' ') + p;
+  }
+
+  // Wayfair hides specs behind a "Specifications" button — open it so the details load.
+  if (isWayfair) {
+    const btns = [...document.querySelectorAll('button')].filter((b) =>
+      /^specifications$/i.test((b.innerText || '').trim()) && b.getAttribute('aria-expanded') === 'false');
+    if (btns.length) { btns[0].click(); await sleep(900); scrollTo(0, startY); }
+  }
+
+  const specs = [];
+  const seenSpec = new Set();
+  const addSpec = (k, v) => {
+    k = (k || '').replace(/[‎‏:]/g, '').replace(/\s+/g, ' ').trim();
+    v = (v || '').replace(/[‎‏]/g, '').replace(/\s+/g, ' ').trim();
+    if (!k || !v || k.length > 80 || v.length > 400) return;
+    const id = k.toLowerCase() + '|' + v.toLowerCase();
+    if (seenSpec.has(id)) return;
+    seenSpec.add(id);
+    specs.push([k, v]);
+  };
+  wfDims.forEach(([k, v]) => addSpec(k, v));
+  // tables with label/value rows
+  document.querySelectorAll('table').forEach((tb) => {
+    tb.querySelectorAll('tr').forEach((tr) => {
+      const cells = tr.querySelectorAll('th, td');
+      if (cells.length === 2) addSpec(cells[0].textContent, cells[1].textContent);
+    });
+  });
+  // definition lists
+  document.querySelectorAll('dl').forEach((dl) => {
+    dl.querySelectorAll('dt').forEach((dt) => {
+      const dd = dt.nextElementSibling;
+      if (dd && dd.tagName === 'DD') addSpec(dt.textContent, dd.textContent);
+    });
+  });
+  // Amazon "detail bullets" (Key : Value)
+  document.querySelectorAll('#detailBullets_feature_div li, #detailBulletsWrapper_feature_div li').forEach((li) => {
+    const t = li.textContent.replace(/\s+/g, ' ').trim();
+    const i = t.indexOf(':');
+    if (i > 0) addSpec(t.slice(0, i), t.slice(i + 1));
+  });
+  if (specs.length > 120) specs.length = 120;
+
+  // Key feature bullets
+  let bullets = [];
+  document.querySelectorAll('#feature-bullets li, #featurebullets_feature_div li').forEach((li) => {
+    const t = txt(li); if (t) bullets.push(t);
+  });
+
+  // Any lines anywhere that mention measurements
+  const dimRe = /(\b\d+(\.\d+)?\s*("|”|''|in\b|inch|inches|ft\b|feet|foot|cm\b|mm\b|lb|lbs|pounds)|\b\d+(\.\d+)?\s*[x×]\s*\d+|\b(dimensions?|overall|width|height|depth|length|diameter|weight capacity|seat height|seat depth|arm height|assembled|clearance)\b)/i;
+  const lines = [];
+  const seenLine = new Set(specs.map(([k, v]) => (k + ' ' + v).toLowerCase()));
+  document.querySelectorAll('li, p, span, div, td, dd').forEach((el) => {
+    if (lines.length >= 80) return;
+    if (el.closest('header, footer, nav, script, style, noscript')) return;
+    if (el.children.length > 3) return;
+    const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (t.length < 4 || t.length > 220 || !dimRe.test(t)) return;
+    const key = t.toLowerCase();
+    if (seenLine.has(key)) return;
+    for (const s of seenLine) if (s.includes(key) || key.includes(s)) return;
+    seenLine.add(key);
+    lines.push(t);
+  });
+
+  const description = (product && typeof product.description === 'string' ? product.description : '') ||
+    (document.querySelector('meta[name="description"]') || {}).content || '';
+
+  return {
+    url: location.href,
+    host,
+    title,
+    price,
+    description: description.slice(0, 2000),
+    bullets: bullets.slice(0, 20),
+    specs,
+    lines,
+    gallery: [...new Set(gallery.filter(Boolean))].slice(0, 120),
+    others: [...new Set(others.filter(Boolean))].slice(0, 300),
+    pageText: (document.body.innerText || '').slice(0, 30000),
+  };
+}

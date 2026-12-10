@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Print All Photos & Details",
+  "version": "1.0",
+  "description": "One click: prints every photo plus the measurements and details from a product page (Amazon, Wayfair and most other sites).",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "action": {
+    "default_title": "Print all photos & details",
+    "default_icon": { "16": "icon16.png", "32": "icon32.png", "48": "icon48.png", "128": "icon128.png" }
+  },
+  "icons": { "16": "icon16.png", "32": "icon32.png", "48": "icon48.png", "128": "icon128.png" },
+  "background": { "service_worker": "background.js" }
+}

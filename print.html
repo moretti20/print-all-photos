@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Print photos &amp; details</title>
+<link rel="stylesheet" href="print.css">
+</head>
+<body class="per-2">
+  <div id="toolbar" class="no-print">
+    <button id="printBtn">🖨️ Print</button>
+    <label>Photos per page
+      <select id="layout">
+        <option value="1">1 (biggest)</option>
+        <option value="2" selected>2</option>
+        <option value="4">4</option>
+      </select>
+    </label>
+    <label class="check"><input type="checkbox" id="showAll"> Include other photos on the page</label>
+    <label class="check"><input type="checkbox" id="showText"> Include all page text</label>
+    <div id="status">Loading photos…</div>
+    <div class="hint">Tip: click the red ✕ on any photo you don't want printed.</div>
+  </div>
+
+  <main id="sheet">
+    <header>
+      <h1 id="title"></h1>
+      <div id="price"></div>
+      <div id="source"></div>
+    </header>
+    <section id="details"></section>
+    <section id="photos"></section>
+    <section id="pagetext" hidden></section>
+  </main>
+  <script src="print.js"></script>
+</body>
+</html>

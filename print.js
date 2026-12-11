@@ -39,75 +39,117 @@ function loadImg(u) {
 
 async function pickPhotos(urls) {
   const loaded = await Promise.all(urls.map(loadImg));
-  const best = new Map(); // key -> {url, area, order}
+  const best = new Map();
   loaded.forEach((im, i) => {
     if (!im) return;
     const w = im.naturalWidth, h = im.naturalHeight;
     if (w < 250 || h < 180 || w / h > 5 || h / w > 5) return; // skip icons, logos, banners
     const k = photoKey(urls[i]);
     const prev = best.get(k);
-    if (!prev) best.set(k, { url: urls[i], area: w * h, order: i, w, h });
-    else if (w * h > prev.area) Object.assign(prev, { url: urls[i], area: w * h, w, h });
+    if (!prev) best.set(k, { url: urls[i], area: w * h, order: i });
+    else if (w * h > prev.area) Object.assign(prev, { url: urls[i], area: w * h });
   });
   return [...best.values()].sort((a, b) => a.order - b.order);
 }
 
 let galleryPhotos = [], extraPhotos = [];
 
-function renderPhotos() {
-  const box = $('photos');
-  box.innerHTML = '';
-  const list = $('showAll').checked
-    ? galleryPhotos.concat(extraPhotos.filter((p) => !galleryPhotos.some((g) => photoKey(g.url) === photoKey(p.url))))
-    : galleryPhotos;
-  list.forEach((p, i) => {
-    const f = el('figure');
-    const img = el('img');
-    img.referrerPolicy = 'no-referrer';
-    img.src = p.url;
-    const x = el('button', '✕', 'remove');
-    x.title = "Don't print this photo";
-    x.onclick = () => { f.remove(); updateStatus(); };
-    f.append(img, x, el('figcaption', 'Photo ' + (i + 1)));
-    box.append(f);
-  });
-  updateStatus();
+function makeImg(url) {
+  const img = el('img');
+  img.referrerPolicy = 'no-referrer';
+  img.src = url;
+  return img;
 }
 
-function updateStatus() {
-  const n = $('photos').querySelectorAll('figure').length;
+function renderPhotos() {
+  const list = $('showAll').checked
+    ? galleryPhotos.concat(extraPhotos.filter((p) => !galleryPhotos.some((g) => photoKey(g.url) === photoKey(p.url))))
+    : galleryPhotos.slice();
+
+  // First photo goes big on page 1 (on Wayfair that's the dimensions diagram).
+  const hero = $('hero');
+  hero.innerHTML = '';
+  const first = list.shift();
+  if (first) {
+    const x = el('button', '✕', 'remove');
+    x.title = "Don't print this photo";
+    x.onclick = () => { galleryPhotos = galleryPhotos.filter((p) => p !== first); extraPhotos = extraPhotos.filter((p) => p !== first); renderPhotos(); };
+    hero.append(makeImg(first.url), x);
+  }
+
+  const box = $('photos');
+  box.innerHTML = '';
+  list.forEach((p, i) => {
+    const f = el('figure');
+    const x = el('button', '✕', 'remove');
+    x.title = "Don't print this photo";
+    x.onclick = () => { f.remove(); renumber(); };
+    f.append(makeImg(p.url), x, el('figcaption', ''));
+    box.append(f);
+  });
+  renumber();
+}
+
+function renumber() {
+  const figs = [...$('photos').querySelectorAll('figure')];
+  figs.forEach((f, i) => { f.querySelector('figcaption').textContent = `Photo ${i + 1} of ${figs.length}`; });
+  $('photos').closest('.photos-wrap').hidden = figs.length === 0;
+  const n = figs.length + ($('hero').querySelector('img') ? 1 : 0);
   $('status').textContent = n + (n === 1 ? ' photo' : ' photos') + ' ready to print';
 }
 
+const dimKey = /dimension|width|height|depth|length|weight|diameter|seat|arm|clearance|capacity|size/i;
+
 function renderDetails(d) {
+  const groups = d.groups || [];
   $('title').textContent = d.title || '';
+  $('ptitle').textContent = d.title || '';
   $('price').textContent = d.price || '';
-  $('source').textContent = d.url + '  —  printed ' + new Date().toLocaleDateString();
-  const box = $('details');
+  const site = (d.host || '').replace(/^www\./, '');
+  $('source').textContent = site + ' · printed ' + new Date().toLocaleDateString();
 
-  // Measurements first — that's usually what matters most.
-  const dimWords = /dimension|width|height|depth|length|weight|size|diameter|seat|arm|clearance|overall|assembled|capacity/i;
-  const dimSpecs = d.specs.filter(([k]) => dimWords.test(k));
-  const otherSpecs = d.specs.filter(([k]) => !dimWords.test(k));
-
-  const table = (rows) => {
-    const t = el('table');
-    rows.forEach(([k, v]) => { const tr = el('tr'); tr.append(el('td', k), el('td', v)); t.append(tr); });
-    return t;
-  };
-  const list = (items) => { const ul = el('ul'); items.forEach((s) => ul.append(el('li', s))); return ul; };
-
-  if (dimSpecs.length || d.lines.length) {
-    box.append(el('h2', 'Measurements'));
-    if (dimSpecs.length) box.append(table(dimSpecs));
-    if (d.lines.length) box.append(list(d.lines));
+  // Key measurements box (overall size first).
+  const dimRows = [];
+  groups.forEach((g) => g.rows.forEach((r) => { if (dimKey.test(r[0])) dimRows.push(r); }));
+  dimRows.sort((a, b) => (/overall/i.test(b[0]) ? 1 : 0) - (/overall/i.test(a[0]) ? 1 : 0));
+  const key = dimRows.slice(0, 9);
+  const kd = $('keydims');
+  if (key.length || d.lines.length) {
+    kd.append(el('h2', 'Measurements'));
+    key.forEach(([k, v]) => { const r = el('div', null, 'row'); r.append(el('div', k, 'k'), el('div', v, 'v')); kd.append(r); });
+    if (!key.length) d.lines.slice(0, 10).forEach((t) => { const r = el('div', null, 'row'); r.append(el('div', t, 'v')); kd.append(r); });
+  } else {
+    kd.closest('.hero-row').classList.add('nodims');
   }
-  if (d.bullets.length) { box.append(el('h2', 'About this item')); box.append(list(d.bullets)); }
-  if (otherSpecs.length) { box.append(el('h2', 'Details')); box.append(table(otherSpecs)); }
-  if (!d.bullets.length && d.description) { box.append(el('h2', 'Description')); box.append(el('p', d.description)); }
+  const shown = new Set(key.map((r) => r.join('|')));
 
-  const pt = $('pagetext');
-  pt.append(el('h2', 'All page text'), el('pre', d.pageText || ''));
+  if (d.bullets.length) {
+    const b = $('bullets');
+    b.append(el('h2', 'About this item', 'sec'));
+    const ul = el('ul');
+    d.bullets.forEach((s) => ul.append(el('li', s)));
+    b.append(ul);
+  }
+
+  const gbox = $('groups');
+  const rest = groups.map((g) => ({ title: g.title, rows: g.rows.filter((r) => !shown.has(r.join('|'))) })).filter((g) => g.rows.length);
+  if (rest.length) {
+    gbox.before(el('h2', 'Specifications', 'sec'));
+    rest.forEach((g) => {
+      const card = el('div', null, 'group');
+      card.append(el('h3', g.title));
+      const t = el('table');
+      g.rows.forEach(([k, v]) => { const tr = el('tr'); tr.append(el('td', k), el('td', v)); t.append(tr); });
+      card.append(t);
+      gbox.append(card);
+    });
+  } else {
+    $('showSpecs').parentElement.hidden = true;
+  }
+
+  if (!d.bullets.length && !rest.length && d.description) {
+    $('desc').append(el('h2', 'Description', 'sec'), el('p', d.description));
+  }
 }
 
 async function main() {
@@ -121,7 +163,6 @@ async function main() {
   const job = params.get('job');
   const all = await chrome.storage.session.get(null);
   data = all[job];
-  // tidy up old jobs
   const old = Object.keys(all).filter((k) => k.startsWith('job-') && k !== job);
   if (old.length) chrome.storage.session.remove(old);
   if (!data) {
@@ -130,17 +171,15 @@ async function main() {
     $('status').textContent = '';
     return;
   }
-  document.title = 'Print: ' + (data.title || data.host);
+  document.title = data.title || data.host;
   renderDetails(data);
 
   galleryPhotos = await pickPhotos(data.gallery);
   extraPhotos = await pickPhotos(data.others);
-  // If we couldn't find a gallery, just use every real photo on the page.
   if (galleryPhotos.length < 2) { galleryPhotos = extraPhotos; extraPhotos = []; }
   if (!extraPhotos.length) $('showAll').parentElement.hidden = true;
   renderPhotos();
 
-  // Open the print window automatically once, after the photos have drawn.
   if (!sessionStorage.getItem('printed-' + job)) {
     sessionStorage.setItem('printed-' + job, '1');
     await Promise.all([...document.images].map((i) => i.decode().catch(() => {})));
@@ -149,8 +188,11 @@ async function main() {
 }
 
 $('printBtn').onclick = () => window.print();
-$('layout').onchange = (e) => { document.body.className = 'per-' + e.target.value; };
+$('layout').onchange = (e) => {
+  document.body.classList.remove('per-1', 'per-2', 'per-4', 'per-6');
+  document.body.classList.add('per-' + e.target.value);
+};
 $('showAll').onchange = renderPhotos;
-$('showText').onchange = (e) => { $('pagetext').hidden = !e.target.checked; };
+$('showSpecs').onchange = (e) => document.body.classList.toggle('nospecs', !e.target.checked);
 
 main();

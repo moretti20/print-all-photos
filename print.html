@@ -5,31 +5,44 @@
 <title>Print photos &amp; details</title>
 <link rel="stylesheet" href="print.css">
 </head>
-<body class="per-2">
+<body class="per-4">
   <div id="toolbar" class="no-print">
     <button id="printBtn">🖨️ Print</button>
     <label>Photos per page
       <select id="layout">
         <option value="1">1 (biggest)</option>
-        <option value="2" selected>2</option>
-        <option value="4">4</option>
+        <option value="2">2</option>
+        <option value="4" selected>4</option>
+        <option value="6">6 (saves paper)</option>
       </select>
     </label>
+    <label class="check"><input type="checkbox" id="showSpecs" checked> Include all specs</label>
     <label class="check"><input type="checkbox" id="showAll"> Include other photos on the page</label>
-    <label class="check"><input type="checkbox" id="showText"> Include all page text</label>
     <div id="status">Loading photos…</div>
     <div class="hint">Tip: click the red ✕ on any photo you don't want printed.</div>
   </div>
 
   <main id="sheet">
-    <header>
-      <h1 id="title"></h1>
-      <div id="price"></div>
-      <div id="source"></div>
-    </header>
-    <section id="details"></section>
-    <section id="photos"></section>
-    <section id="pagetext" hidden></section>
+    <!-- Page 1: summary -->
+    <section class="cover">
+      <header class="head">
+        <h1 id="title"></h1>
+        <div class="meta"><span id="price"></span><span id="source"></span></div>
+      </header>
+      <div class="hero-row">
+        <div id="hero" class="hero"></div>
+        <aside id="keydims" class="keydims"></aside>
+      </div>
+      <div id="bullets"></div>
+      <div id="groups" class="groups"></div>
+      <div id="desc"></div>
+    </section>
+
+    <!-- Photos -->
+    <section class="photos-wrap">
+      <h2 class="photos-title">Photos — <span id="ptitle"></span></h2>
+      <div id="photos"></div>
+    </section>
   </main>
   <script src="print.js"></script>
 </body>

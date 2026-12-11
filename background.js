@@ -199,39 +199,71 @@ async function collectPage() {
     if (btns.length) { btns[0].click(); await sleep(900); scrollTo(0, startY); }
   }
 
-  const specs = [];
+  // Name of the section a spec list sits under (e.g. "Product Dimensions", "Assembly").
+  const HEAD = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
+  const sectionTitle = (el) => {
+    let n = el;
+    for (let d = 0; d < 5 && n; d++) {
+      let p = n.previousElementSibling, tries = 0;
+      while (p && tries++ < 3) {
+        const h = p.matches(HEAD) ? p : p.querySelector(HEAD);
+        const t = h && txt(h);
+        if (t && t.length < 60) return t;
+        p = p.previousElementSibling;
+      }
+      n = n.parentElement;
+    }
+    return 'Details';
+  };
+  // Skip spec lists that belong to "similar items", ads, reviews, etc.
+  const junk = (el) => !!el.closest('header, footer, nav, [aria-label*="ompare" i], [data-hb-id*="Carousel" i], [class*="carousel" i], [class*="Carousel"], [class*="review" i]');
+
+  const groups = []; // [{title, rows:[[k,v]]}]
   const seenSpec = new Set();
-  const addSpec = (k, v) => {
+  const addSpec = (group, k, v) => {
     k = (k || '').replace(/[‎‏:]/g, '').replace(/\s+/g, ' ').trim();
     v = (v || '').replace(/[‎‏]/g, '').replace(/\s+/g, ' ').trim();
     if (!k || !v || k.length > 80 || v.length > 400) return;
     const id = k.toLowerCase() + '|' + v.toLowerCase();
     if (seenSpec.has(id)) return;
     seenSpec.add(id);
-    specs.push([k, v]);
+    let g = groups.find((x) => x.title === group);
+    if (!g) { g = { title: group, rows: [] }; groups.push(g); }
+    if (g.rows.length < 60) g.rows.push([k, v]);
   };
-  wfDims.forEach(([k, v]) => addSpec(k, v));
-  // tables with label/value rows
+  wfDims.forEach(([k, v]) => addSpec('Dimensions', k, v));
   document.querySelectorAll('table').forEach((tb) => {
+    if (junk(tb)) return;
+    const title = sectionTitle(tb);
     tb.querySelectorAll('tr').forEach((tr) => {
       const cells = tr.querySelectorAll('th, td');
-      if (cells.length === 2) addSpec(cells[0].textContent, cells[1].textContent);
+      if (cells.length === 2) addSpec(title, cells[0].textContent, cells[1].textContent);
     });
   });
-  // definition lists
   document.querySelectorAll('dl').forEach((dl) => {
+    if (junk(dl)) return;
+    // Wayfair puts several small <dl>s under one heading; use the heading above each.
+    const title = sectionTitle(dl);
     dl.querySelectorAll('dt').forEach((dt) => {
       const dd = dt.nextElementSibling;
-      if (dd && dd.tagName === 'DD') addSpec(dt.textContent, dd.textContent);
+      if (dd && dd.tagName === 'DD') addSpec(title, dt.textContent, dd.textContent);
     });
   });
-  // Amazon "detail bullets" (Key : Value)
   document.querySelectorAll('#detailBullets_feature_div li, #detailBulletsWrapper_feature_div li').forEach((li) => {
     const t = li.textContent.replace(/\s+/g, ' ').trim();
     const i = t.indexOf(':');
-    if (i > 0) addSpec(t.slice(0, i), t.slice(i + 1));
+    if (i > 0) addSpec('Product information', t.slice(0, i), t.slice(i + 1));
   });
-  if (specs.length > 120) specs.length = 120;
+
+  // Price on Wayfair (not in structured data): first $ amount near the title.
+  if (!price) {
+    let n = document.querySelector('h1');
+    for (let d = 0; d < 4 && n && !price; d++) {
+      n = n.parentElement;
+      const m = n && (n.innerText || '').match(/\$\s?\d[\d,]*(\.\d\d)?/);
+      if (m) price = m[0].replace(/\s/g, '');
+    }
+  }
 
   // Key feature bullets
   let bullets = [];
@@ -239,22 +271,27 @@ async function collectPage() {
     const t = txt(li); if (t) bullets.push(t);
   });
 
-  // Any lines anywhere that mention measurements
+  // Loose measurement lines — only when the page has no proper spec list,
+  // because otherwise they pick up sizes of other products on the page.
+  const dimKey = /dimension|width|height|depth|length|weight|diameter|seat|clearance|size/i;
+  const haveDims = groups.some((g) => g.rows.some(([k]) => dimKey.test(k)));
   const dimRe = /(\b\d+(\.\d+)?\s*("|”|''|in\b|inch|inches|ft\b|feet|foot|cm\b|mm\b|lb|lbs|pounds)|\b\d+(\.\d+)?\s*[x×]\s*\d+|\b(dimensions?|overall|width|height|depth|length|diameter|weight capacity|seat height|seat depth|arm height|assembled|clearance)\b)/i;
   const lines = [];
-  const seenLine = new Set(specs.map(([k, v]) => (k + ' ' + v).toLowerCase()));
-  document.querySelectorAll('li, p, span, div, td, dd').forEach((el) => {
-    if (lines.length >= 80) return;
-    if (el.closest('header, footer, nav, script, style, noscript')) return;
-    if (el.children.length > 3) return;
-    const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
-    if (t.length < 4 || t.length > 220 || !dimRe.test(t)) return;
-    const key = t.toLowerCase();
-    if (seenLine.has(key)) return;
-    for (const s of seenLine) if (s.includes(key) || key.includes(s)) return;
-    seenLine.add(key);
-    lines.push(t);
-  });
+  if (!haveDims) {
+    const seenLine = new Set();
+    const mainArea = document.querySelector('main, [role="main"], #dp, #ppd') || document.body;
+    mainArea.querySelectorAll('li, p, span, div, td, dd').forEach((el) => {
+      if (lines.length >= 30 || junk(el)) return;
+      if (el.closest('script, style, noscript')) return;
+      if (el.children.length > 3) return;
+      const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (t.length < 4 || t.length > 220 || !dimRe.test(t)) return;
+      const key = t.toLowerCase();
+      for (const s of seenLine) if (s.includes(key) || key.includes(s)) return;
+      seenLine.add(key);
+      lines.push(t);
+    });
+  }
 
   const description = (product && typeof product.description === 'string' ? product.description : '') ||
     (document.querySelector('meta[name="description"]') || {}).content || '';
@@ -266,7 +303,7 @@ async function collectPage() {
     price,
     description: description.slice(0, 2000),
     bullets: bullets.slice(0, 20),
-    specs,
+    groups,
     lines,
     gallery: [...new Set(gallery.filter(Boolean))].slice(0, 120),
     others: [...new Set(others.filter(Boolean))].slice(0, 300),

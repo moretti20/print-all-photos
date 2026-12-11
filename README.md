@@ -17,4 +17,4 @@ Works best on **Wayfair** (prints the dimensions diagram first, then the whole g
 2. Click the yellow printer button in the toolbar.
 3. The print window opens by itself. Press **Print**.
 
-On the print page you can choose 1, 2 or 4 photos per page, and click the red ✕ on any photo you don't want.
+On the print page you can choose 1, 2, 4 or 6 photos per page, and click the red ✕ on any photo you don't want.

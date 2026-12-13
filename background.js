@@ -282,7 +282,7 @@ async function collectPage() {
   // Price on Wayfair (not in structured data): first $ amount near the title.
   if (!price) {
     let n = document.querySelector('h1');
-    for (let d = 0; d < 4 && n && !price; d++) {
+    for (let d = 0; d < 7 && n && !price; d++) {
       n = n.parentElement;
       const m = n && (n.innerText || '').match(/\$\s?\d[\d,]*(\.\d\d)?/);
       if (m) price = m[0].replace(/\s/g, '');

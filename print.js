@@ -29,7 +29,7 @@ function photoKey(u) {
 function loadImg(u) {
   return new Promise((res) => {
     const im = new Image();
-    const t = setTimeout(() => res(null), 15000);
+    const t = setTimeout(() => res(null), 40000);
     im.referrerPolicy = 'no-referrer';
     im.onload = () => { clearTimeout(t); res(im); };
     im.onerror = () => { clearTimeout(t); res(null); };
@@ -176,8 +176,8 @@ async function main() {
   renderDetails(data);
 
   galleryPhotos = await pickPhotos(data.gallery);
-  extraPhotos = await pickPhotos(data.others);
-  if (galleryPhotos.length < 2) { galleryPhotos = extraPhotos; extraPhotos = []; }
+  extraPhotos = data.strict ? [] : await pickPhotos(data.others);
+  if (galleryPhotos.length < 2 && !data.strict) { galleryPhotos = extraPhotos; extraPhotos = []; }
   if (!extraPhotos.length) $('showAll').parentElement.hidden = true;
   renderPhotos();
 

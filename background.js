@@ -160,20 +160,40 @@ async function collectPage() {
   const wfDims = [];
   if (isWayfair) {
     const big = [...document.querySelectorAll('script:not([src])')].map((s) => s.textContent).join('\n');
+    // Split Wayfair's photo-ID lists into groups, then keep the group that matches
+    // this product (its photos on the page carry the product ID or name).
     const re = /imageId\\*"\s*:\s*(\d+)[^{}]{0,300}?TrayImage/g;
-    let m, last = -1;
-    const ids = [];
+    let m, last = -1, cur = [];
+    const clusters = [];
     while ((m = re.exec(big))) {
-      if (last >= 0 && m.index - last > 4000) break;
+      if (last >= 0 && m.index - last > 4000) { clusters.push(cur); cur = []; }
       last = m.index;
-      ids.push(m[1]);
+      cur.push(m[1]);
     }
+    if (cur.length) clusters.push(cur);
+    const piid = (new URL(location.href).searchParams.get('piid') || '').split(',')[0];
+    const h1 = (document.querySelector('h1') ? document.querySelector('h1').innerText : '').trim();
+    const idOf = (src) => (src.match(/\/(\d{3,5})\/(\d{5,})\/[^/]*$/) || [])[2];
+    const anchorImgs = [...document.querySelectorAll('img')].filter((i) => {
+      const src = i.currentSrc || i.src || '';
+      const alt = (i.alt || '').split(',')[0].trim();
+      if (!/wfcdn/.test(src)) return false;
+      if (piid && src.includes(piid)) return true;
+      return alt.length > 5 && h1 && h1.startsWith(alt.slice(0, 25));
+    });
+    const anchors = new Set(anchorImgs.map((i) => idOf(i.currentSrc || i.src)).filter(Boolean));
+    let ids = [], bestHits = 0;
+    clusters.forEach((c) => {
+      const hits = c.filter((x) => anchors.has(x)).length;
+      if (hits > bestHits) { bestHits = hits; ids = [...new Set(c)]; }
+    });
+    if (!ids.length) ids = [...anchors]; // fall back to the product's own photos on the page
     const wfUrl = (id) => `https://assets.wfcdn.com/im/00000000/resize-h1600-w1600%5Ecompr-r85/${id.slice(0, 4)}/${id}/photo.jpg`;
     // Measurement diagram first — that's the most useful page to print.
     const dimImgs = [...document.querySelectorAll('img')].filter((i) => /dimension/i.test(i.alt || ''))
       .map((i) => upgrade(abs(i.currentSrc || i.src)));
     const wfGallery = [...dimImgs, ...ids.map(wfUrl)];
-    if (ids.length >= 2) gallery = wfGallery; else gallery = [...dimImgs, ...gallery];
+    gallery = wfGallery; // never mix in other products' photos
 
     const dRe = /\\*"key\\*"\s*:\s*\\*"([^"\\]+)\\*"\s*,\s*\\*"value\\*"\s*:\s*\\*"((?:[^"\\]|\\\\[^"])*?)\\*"\s*,\s*\\*"__typename\\*"\s*:\s*\\*"ListingVariantStructuredDimension/g;
     while ((m = dRe.exec(big)) && wfDims.length < 60) wfDims.push([m[1], m[2].replace(/\\+/g, '')]);
@@ -309,6 +329,7 @@ async function collectPage() {
     bullets: bullets.slice(0, 20),
     groups,
     lines,
+    strict: isWayfair || isAmazon,
     gallery: [...new Set(gallery.filter(Boolean))].slice(0, 120),
     others: [...new Set(others.filter(Boolean))].slice(0, 300),
     pageText: (document.body.innerText || '').slice(0, 30000),

@@ -54,6 +54,8 @@ async function pickPhotos(urls) {
 }
 
 let galleryPhotos = [], extraPhotos = [];
+let removed = new Set();
+let perPage = 4;
 
 function makeImg(url) {
   const img = el('img');
@@ -62,63 +64,75 @@ function makeImg(url) {
   return img;
 }
 
+function removeBtn(p) {
+  const x = el('button', '✕', 'remove');
+  x.title = "Don't print this photo";
+  x.onclick = () => { removed.add(p.url); renderPhotos(); };
+  return x;
+}
+
 function renderPhotos() {
-  const list = $('showAll').checked
+  let list = $('showAll').checked
     ? galleryPhotos.concat(extraPhotos.filter((p) => !galleryPhotos.some((g) => photoKey(g.url) === photoKey(p.url))))
     : galleryPhotos.slice();
+  list = list.filter((p) => !removed.has(p.url));
 
-  // First photo goes big on page 1 (on Wayfair that's the dimensions diagram).
+  // First photo goes big on page 1 next to the measurements.
   const hero = $('hero');
   hero.innerHTML = '';
   const first = list.shift();
-  if (first) {
-    const x = el('button', '✕', 'remove');
-    x.title = "Don't print this photo";
-    x.onclick = () => { galleryPhotos = galleryPhotos.filter((p) => p !== first); extraPhotos = extraPhotos.filter((p) => p !== first); renderPhotos(); };
-    hero.append(makeImg(first.url), x);
-  }
+  if (first) hero.append(makeImg(first.url), removeBtn(first));
 
+  // The rest: one fixed-size sheet per printed page.
   const box = $('photos');
   box.innerHTML = '';
-  list.forEach((p, i) => {
-    const f = el('figure');
-    const x = el('button', '✕', 'remove');
-    x.title = "Don't print this photo";
-    x.onclick = () => { f.remove(); renumber(); };
-    f.append(makeImg(p.url), x, el('figcaption', ''));
-    box.append(f);
-  });
-  renumber();
-}
-
-function renumber() {
-  const figs = [...$('photos').querySelectorAll('figure')];
-  figs.forEach((f, i) => { f.querySelector('figcaption').textContent = `Photo ${i + 1} of ${figs.length}`; });
-  $('photos').closest('.photos-wrap').hidden = figs.length === 0;
-  const n = figs.length + ($('hero').querySelector('img') ? 1 : 0);
+  const title = (data && data.title) || '';
+  for (let i = 0; i < list.length; i += perPage) {
+    const page = el('section', null, 'ppage');
+    page.append(el('div', `${title} — photos ${i + 1}–${Math.min(i + perPage, list.length)} of ${list.length}`, 'ppage-title'));
+    const grid = el('div', null, 'pgrid n' + perPage);
+    list.slice(i, i + perPage).forEach((p, j) => {
+      const f = el('figure');
+      f.append(makeImg(p.url), removeBtn(p), el('figcaption', `Photo ${i + j + 1}`));
+      grid.append(f);
+    });
+    page.append(grid);
+    box.append(page);
+  }
+  const n = list.length + (first ? 1 : 0);
   $('status').textContent = n + (n === 1 ? ' photo' : ' photos') + ' ready to print';
 }
 
-const dimKey = /dimension|width|height|depth|length|weight|diameter|seat|arm|clearance|capacity|size/i;
+const dimKey = /dimension|overall|width|height|depth|length|weight|diameter|seat|arm height|clearance|capacity|door width|size/i;
+const notDim = /material|warranty|type|color|colour|style|finish|fill|cushion|pattern|shape/i;
+const isDim = (k) => dimKey.test(k) && !notDim.test(k);
 
 function renderDetails(d) {
   const groups = d.groups || [];
   $('title').textContent = d.title || '';
-  $('ptitle').textContent = d.title || '';
-  $('price').textContent = d.price || '';
+    $('price').textContent = d.price || '';
+  if (d.stock) {
+    const s = $('stock');
+    const out = /out of stock|unavailable|sold out|discontinued|not available/i.test(d.stock);
+    s.textContent = (d.inStock ? '✓ ' : out ? '✕ ' : '') + d.stock;
+    s.className = 'stock ' + (d.inStock ? 'in' : out ? 'out' : 'other');
+    s.hidden = false;
+  }
   const site = (d.host || '').replace(/^www\./, '');
   $('source').textContent = site + ' · printed ' + new Date().toLocaleDateString();
 
   // Key measurements box (overall size first).
   const dimRows = [];
-  groups.forEach((g) => g.rows.forEach((r) => { if (dimKey.test(r[0])) dimRows.push(r); }));
+  groups.forEach((g) => g.rows.forEach((r) => { if (isDim(r[0])) dimRows.push(r); }));
   dimRows.sort((a, b) => (/overall/i.test(b[0]) ? 1 : 0) - (/overall/i.test(a[0]) ? 1 : 0));
   const key = dimRows.slice(0, 9);
   const kd = $('keydims');
   if (key.length || d.lines.length) {
     kd.append(el('h2', 'Measurements'));
-    key.forEach(([k, v]) => { const r = el('div', null, 'row'); r.append(el('div', k, 'k'), el('div', v, 'v')); kd.append(r); });
-    if (!key.length) d.lines.slice(0, 10).forEach((t) => { const r = el('div', null, 'row'); r.append(el('div', t, 'v')); kd.append(r); });
+    const t = el('table');
+    if (key.length) key.forEach(([k, v]) => { const tr = el('tr'); tr.append(el('td', k), el('td', v)); t.append(tr); });
+    else d.lines.slice(0, 10).forEach((s) => { const tr = el('tr'); const td = el('td', s); td.colSpan = 2; tr.append(td); t.append(tr); });
+    kd.append(t);
   } else {
     kd.closest('.hero-row').classList.add('nodims');
   }
@@ -135,7 +149,7 @@ function renderDetails(d) {
   const gbox = $('groups');
   const rest = groups.map((g) => ({ title: g.title, rows: g.rows.filter((r) => !shown.has(r.join('|'))) })).filter((g) => g.rows.length);
   if (rest.length) {
-    gbox.before(el('h2', 'Specifications', 'sec'));
+    gbox.before(el('h2', 'Specifications', 'sec specs-h'));
     rest.forEach((g) => {
       const card = el('div', null, 'group');
       card.append(el('h3', g.title));
@@ -179,6 +193,7 @@ async function main() {
   extraPhotos = data.strict ? [] : await pickPhotos(data.others);
   if (galleryPhotos.length < 2 && !data.strict) { galleryPhotos = extraPhotos; extraPhotos = []; }
   if (!extraPhotos.length) $('showAll').parentElement.hidden = true;
+  perPage = +$('layout').value;
   renderPhotos();
 
   if (!sessionStorage.getItem('printed-' + job)) {
@@ -189,10 +204,7 @@ async function main() {
 }
 
 $('printBtn').onclick = () => window.print();
-$('layout').onchange = (e) => {
-  document.body.classList.remove('per-1', 'per-2', 'per-4', 'per-6');
-  document.body.classList.add('per-' + e.target.value);
-};
+$('layout').onchange = (e) => { perPage = +e.target.value; renderPhotos(); };
 $('showAll').onchange = renderPhotos;
 $('showSpecs').onchange = (e) => document.body.classList.toggle('nospecs', !e.target.checked);
 

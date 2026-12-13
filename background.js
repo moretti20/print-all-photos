@@ -303,6 +303,27 @@ async function collectPage() {
     }
   }
 
+  // ---------- stock ----------
+  let stock = '';
+  const amzAvail = document.querySelector('#availability');
+  if (isAmazon && amzAvail) stock = txt(amzAvail);
+  if (!stock && isWayfair) {
+    const big2 = [...document.querySelectorAll('script:not([src])')].map((sc) => sc.textContent).join('\n');
+    const sm = big2.match(/stockStatus\\*"\s*:\s*\\*"([A-Z_]+)/);
+    if (sm) stock = sm[1].toLowerCase().replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
+    // "Only 3 left" etc. near the title
+    let n = document.querySelector('h1');
+    for (let d = 0; d < 7 && n; d++) n = n.parentElement;
+    const few = n && (n.innerText || '').match(/only \d+ left[^\n]{0,20}/i);
+    if (few) stock = few[0].trim();
+  }
+  if (!stock && product && product.offers) {
+    const av = ([].concat(product.offers)[0] || {}).availability || '';
+    const name = String(av).split('/').pop();
+    if (name) stock = name.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, (c) => c.toUpperCase());
+  }
+  const inStock = /^in ?stock|only \d+ left|available/i.test(stock) && !/unavailable|not available/i.test(stock);
+
   // Key feature bullets
   let bullets = [];
   document.querySelectorAll('#feature-bullets li, #featurebullets_feature_div li').forEach((li) => {
@@ -339,6 +360,8 @@ async function collectPage() {
     host,
     title,
     price,
+    stock,
+    inStock,
     description: description.slice(0, 2000),
     bullets: bullets.slice(0, 20),
     groups,

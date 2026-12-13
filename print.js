@@ -44,6 +44,7 @@ async function pickPhotos(urls) {
     if (!im) return;
     const w = im.naturalWidth, h = im.naturalHeight;
     if (w < 250 || h < 180 || w / h > 5 || h / w > 5) return; // skip icons, logos, banners
+    if (/wfcdn\.com/.test(urls[i]) && w === 513 && h === 321) return; // Wayfair's "Image unavailable" picture
     const k = photoKey(urls[i]);
     const prev = best.get(k);
     if (!prev) best.set(k, { url: urls[i], area: w * h, order: i });

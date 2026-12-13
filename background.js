@@ -58,8 +58,12 @@ async function collectPage() {
       return u.replace(/\._[^/]*?_\.(jpe?g|png|webp|gif)/i, '.$1');
     }
     // Wayfair family: .../resize-h400-w400%5Ecompr-r85/... -> big
+    // Wayfair family: rebuild as a clean 1600px link. Just changing the size in a
+    // thumbnail link makes Wayfair send an "Image unavailable" picture instead.
     if (/wfcdn\.com/.test(u)) {
-      return u.replace(/resize-h\d+-w\d+/i, 'resize-h1600-w1600').replace(/\/timg\//, '/im/');
+      const m = u.match(/\/(\d{3,5})\/(\d{5,})\/[^/]*$/);
+      if (m) return `https://assets.wfcdn.com/im/00000000/resize-h1600-w1600%5Ecompr-r85/${m[1]}/${m[2]}/photo.jpg`;
+      return u;
     }
     return u;
   };

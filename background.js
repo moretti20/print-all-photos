@@ -50,6 +50,21 @@ async function collectPage() {
     });
     return best;
   };
+  // Wayfair's image key (needed to build working big-photo links).
+  let wfKey = '';
+  if (isWayfair) {
+    for (const sc of document.querySelectorAll('script:not([src])')) {
+      const k = (sc.textContent || '').match(/(?:IMAGE_KEY|imageKey)\\*"\s*:\s*\\*"([^"\\]+)/);
+      if (k) { wfKey = k[1]; break; }
+    }
+  }
+  const wfHash = (str) => { let r = 0; for (let i = 0; i < str.length; i++) { r = (r << 5) - r + str.charCodeAt(i); r &= r; } return r; };
+  const wfPhoto = (id) => {
+    const cmd = 'resize-h1600-w1600^compr-r85';
+    const code = Math.abs(wfHash(cmd + id + wfKey)).toString().slice(-8);
+    return `https://assets.wfcdn.com/im/${code}/${encodeURIComponent(cmd)}/${String(id).slice(0, 4)}/${id}/default_name.jpg`;
+  };
+
   // Upgrade known thumbnail URLs to full size.
   const upgrade = (u) => {
     if (!u) return u;
@@ -58,12 +73,12 @@ async function collectPage() {
       return u.replace(/\._[^/]*?_\.(jpe?g|png|webp|gif)/i, '.$1');
     }
     // Wayfair family: .../resize-h400-w400%5Ecompr-r85/... -> big
-    // Wayfair family: rebuild as a clean 1600px link. Just changing the size in a
-    // thumbnail link makes Wayfair send an "Image unavailable" picture instead.
+    // Wayfair family: build a proper 1600px link the same way Wayfair's own site does
+    // (the number after /im/ is a code made from the size, photo ID and the site's image key).
     if (/wfcdn\.com/.test(u)) {
       const m = u.match(/\/(\d{3,5})\/(\d{5,})\/[^/]*$/);
-      if (m) return `https://assets.wfcdn.com/im/00000000/resize-h1600-w1600%5Ecompr-r85/${m[1]}/${m[2]}/photo.jpg`;
-      return u;
+      if (m && wfKey) return wfPhoto(m[2]);
+      return u; // leave Wayfair's own link untouched
     }
     return u;
   };
@@ -188,11 +203,10 @@ async function collectPage() {
       if (hits > bestHits) { bestHits = hits; ids = [...new Set(c)]; }
     });
     if (!ids.length) ids = [...anchors]; // fall back to the product's own photos on the page
-    const wfUrl = (id) => `https://assets.wfcdn.com/im/00000000/resize-h1600-w1600%5Ecompr-r85/${id.slice(0, 4)}/${id}/photo.jpg`;
     // Measurement diagram first — that's the most useful page to print.
     const dimImgs = [...document.querySelectorAll('img')].filter((i) => /dimension/i.test(i.alt || ''))
       .map((i) => upgrade(abs(i.currentSrc || i.src)));
-    const wfGallery = [...dimImgs, ...ids.map(wfUrl)];
+    const wfGallery = [...dimImgs, ...(wfKey ? ids.map(wfPhoto) : anchorImgs.map((i) => i.currentSrc || i.src))];
     gallery = wfGallery; // never mix in other products' photos
 
     const dRe = /\\*"key\\*"\s*:\s*\\*"([^"\\]+)\\*"\s*,\s*\\*"value\\*"\s*:\s*\\*"((?:[^"\\]|\\\\[^"])*?)\\*"\s*,\s*\\*"__typename\\*"\s*:\s*\\*"ListingVariantStructuredDimension/g;

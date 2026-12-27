@@ -1,6 +1,52 @@
 // Click the toolbar button -> read the current page -> open a print-ready tab.
+// Wait until a tab has finished loading (or give up after a while).
+function waitForLoad(tabId, ms = 20000) {
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(t); chrome.tabs.onUpdated.removeListener(fn); setTimeout(resolve, 1500); };
+    const fn = (id, info) => { if (id === tabId && info.status === 'complete') done(); };
+    const t = setTimeout(done, ms);
+    chrome.tabs.onUpdated.addListener(fn);
+  });
+}
+
 chrome.action.onClicked.addListener(async (tab) => {
   try {
+    // If he picked another color/size, many shops change the address but keep the
+    // first product's data in the page. Reload so the data matches what's picked.
+    const [chk] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => {
+        const n = performance.getEntriesByType('navigation')[0];
+        if (n && n.name.split('#')[0] !== location.href.split('#')[0]) return { reload: true };
+        // Wayfair switches colors without changing the address. The photos on screen carry
+        // the chosen option's number (…-1973305548.jpg); open the page for that option.
+        if (/(^|\.)(wayfair|jossandmain|allmodern|birchlane|perigold)\./.test(location.hostname)) {
+          const u = new URL(location.href);
+          const piid = u.searchParams.get('piid') || '';
+          const counts = {};
+          document.querySelectorAll('img').forEach((i) => {
+            const src = decodeURIComponent(i.currentSrc || i.src || '');
+            const r = i.getBoundingClientRect();
+            if (!/wfcdn/.test(src) || r.width < 40 || r.top + scrollY > 1400) return;
+            const m = src.match(/-(\d{6,})\.(jpe?g|png|webp)$/i);
+            if (m) counts[m[1]] = (counts[m[1]] || 0) + 1;
+          });
+          const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+          if (top && piid && !piid.includes(',') && top[0] !== piid) {
+            u.searchParams.set('piid', top[0]);
+            return { go: u.href };
+          }
+        }
+        return {};
+      },
+    });
+    const fix = (chk && chk.result) || {};
+    if (fix.reload || fix.go) {
+      const loaded = waitForLoad(tab.id);
+      if (fix.go) await chrome.tabs.update(tab.id, { url: fix.go });
+      else await chrome.tabs.reload(tab.id);
+      await loaded;
+    }
     const [res] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: collectPage,
@@ -320,6 +366,24 @@ async function collectPage() {
     const pe = document.querySelector('.price');
     if (pe && /\$\s?\d/.test(pe.innerText || '')) price = (pe.innerText.match(/\$\s?\d[\d,]*(\.\d\d)?/) || [''])[0];
   }
+  // ---------- chosen color (shown at the top so he can check it) ----------
+  let color = '';
+  {
+    // "Color: Tan" on one line, or "Color:" with the value on the next line (Wayfair).
+    const lines = (document.body.innerText || '').split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 500);
+    for (let i = 0; i < lines.length; i++) {
+      const m = lines[i].match(/^(?:[A-Za-z ]{0,20})?Colou?r\s*:\s*(.{0,40})$/);
+      if (!m) continue;
+      color = m[1].trim() || (lines[i + 1] && lines[i + 1].length <= 40 ? lines[i + 1] : '');
+      if (color) break;
+    }
+    if (!color && isRugs && rugsData && Array.isArray(rugsData.structured_description)) {
+      const c = rugsData.structured_description.find((r) => r && /^colors?$/i.test(r.heading || ''));
+      const m = c && String(c.content).match(/primary color is ([^.]+)/i);
+      if (m) color = m[1].trim();
+    }
+  }
+
   // ---------- stock ----------
   let stock = '';
   if (isRugs && rugsData && Array.isArray(rugsData.structured_description)) {
@@ -383,6 +447,7 @@ async function collectPage() {
     price,
     stock,
     inStock,
+    color,
     description: description.slice(0, 2000),
     bullets: bullets.slice(0, 20),
     groups,

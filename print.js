@@ -111,6 +111,7 @@ function renderDetails(d) {
   const groups = d.groups || [];
   $('title').textContent = d.title || '';
     $('price').textContent = d.price || '';
+  if (d.color) { $('color').textContent = 'Color: ' + d.color; $('color').hidden = false; }
   if (d.stock) {
     const s = $('stock');
     const out = /out of stock|unavailable|sold out|discontinued|not available/i.test(d.stock);

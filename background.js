@@ -22,6 +22,11 @@ async function collectPage() {
   const host = location.hostname;
   const isAmazon = /(^|\.)amazon\./.test(host);
   const isWayfair = /(^|\.)(wayfair|jossandmain|allmodern|birchlane|perigold)\./.test(host);
+  const isRugs = /(^|\.)rugs\.com$/.test(host);
+  let rugsData = null;
+  if (isRugs) {
+    try { rugsData = JSON.parse((document.getElementById('shop-ssr-data') || {}).textContent || 'null'); } catch (e) { rugsData = null; }
+  }
 
   // 1) Scroll through the page so lazy-loaded photos/details appear, then go back.
   const startY = scrollY;
@@ -212,6 +217,11 @@ async function collectPage() {
     const dRe = /\\*"key\\*"\s*:\s*\\*"([^"\\]+)\\*"\s*,\s*\\*"value\\*"\s*:\s*\\*"((?:[^"\\]|\\\\[^"])*?)\\*"\s*,\s*\\*"__typename\\*"\s*:\s*\\*"ListingVariantStructuredDimension/g;
     while ((m = dRe.exec(big)) && wfDims.length < 60) wfDims.push([m[1], m[2].replace(/\\+/g, '')]);
   }
+  // Rugs.com: the full photo list (large size) is in the page's product data.
+  if (isRugs && rugsData && Array.isArray(rugsData.image_viewer_images)) {
+    const list = rugsData.image_viewer_images.map((x) => x && (x.large || x.desktop_gallery || x.mobile)).filter(Boolean);
+    if (list.length) gallery = list;
+  }
   ['og:image', 'twitter:image'].forEach((p) => {
     const m = document.querySelector(`meta[property="${p}"], meta[name="${p}"]`);
     if (m) others.push(upgrade(abs(m.content)));
@@ -270,6 +280,9 @@ async function collectPage() {
     if (g.rows.length < 60) g.rows.push([k, v]);
   };
   wfDims.forEach(([k, v]) => addSpec('Dimensions', k, v));
+  if (isRugs && rugsData && Array.isArray(rugsData.structured_description)) {
+    rugsData.structured_description.forEach((r) => { if (r && r.heading && r.content && !/^product identification$/i.test(r.heading)) addSpec('Product Details', r.heading, String(r.content).replace(/<[^>]+>/g, '')); });
+  }
   document.querySelectorAll('table').forEach((tb) => {
     if (junk(tb)) return;
     const title = sectionTitle(tb);
@@ -303,8 +316,16 @@ async function collectPage() {
     }
   }
 
+  if (isRugs) {
+    const pe = document.querySelector('.price');
+    if (pe && /\$\s?\d/.test(pe.innerText || '')) price = (pe.innerText.match(/\$\s?\d[\d,]*(\.\d\d)?/) || [''])[0];
+  }
   // ---------- stock ----------
   let stock = '';
+  if (isRugs && rugsData && Array.isArray(rugsData.structured_description)) {
+    const av = rugsData.structured_description.find((r) => r && /availability/i.test(r.heading || ''));
+    if (av) stock = String(av.content).replace(/<[^>]+>/g, '').trim();
+  }
   const amzAvail = document.querySelector('#availability');
   if (isAmazon && amzAvail) stock = txt(amzAvail);
   if (!stock && isWayfair) {
@@ -322,7 +343,7 @@ async function collectPage() {
     const name = String(av).split('/').pop();
     if (name) stock = name.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, (c) => c.toUpperCase());
   }
-  const inStock = /^in ?stock|only \d+ left|available/i.test(stock) && !/unavailable|not available/i.test(stock);
+  const inStock = /\bin ?stock\b|only \d+ left|^available/i.test(stock) && !/out of stock|unavailable|not available|backorder/i.test(stock);
 
   // Key feature bullets
   let bullets = [];
@@ -366,7 +387,7 @@ async function collectPage() {
     bullets: bullets.slice(0, 20),
     groups,
     lines,
-    strict: isWayfair || isAmazon,
+    strict: isWayfair || isAmazon || (isRugs && gallery.length > 0),
     gallery: [...new Set(gallery.filter(Boolean))].slice(0, 120),
     others: [...new Set(others.filter(Boolean))].slice(0, 300),
     pageText: (document.body.innerText || '').slice(0, 30000),
